@@ -1,5 +1,5 @@
 import type { Feature, Polygon } from "geojson";
-import { IITB_BUILDINGS, IITB_FOOD, FOOD_NAMES, buildingCentroid, inCampusBbox, type Route, type RoutingProfile } from "../../../src/index";
+import { IITB_BUILDINGS, IITB_FOOD, FOOD_NAMES, NON_FOOD_AMENITIES, buildingCentroid, inCampusBbox, type Route, type RoutingProfile } from "../../../src/index";
 import { haversineMeters } from "../../../src/geo";
 import { buildingSlug, slugFromPathname } from "./building-url";
 import { decodeDigipin } from "./digipin";
@@ -15,8 +15,17 @@ const FOOD_SQUARES: Feature<Polygon>[] = IITB_FOOD.features.map((f) => {
   return { type: "Feature", properties: f.properties, geometry: { type: "Polygon", coordinates: [ring] } };
 });
 
-/** Every place's shape, buildings first. */
-export const placeShapes = (): Feature[] => [...IITB_BUILDINGS.features, ...FOOD_SQUARES];
+/** Shapes of the places currently shown: buildings (filtered by `only`, or all if null) and food squares (`foodOnly` drops banks). */
+export function placeShapes(only: Set<string> | null = null, food: "all" | "foodOnly" | "none" = "all"): Feature[] {
+  const buildings = only ? IITB_BUILDINGS.features.filter((f) => only.has(f.properties?.name)) : IITB_BUILDINGS.features;
+  const foods =
+    food === "none"
+      ? []
+      : food === "foodOnly"
+        ? FOOD_SQUARES.filter((f) => !NON_FOOD_AMENITIES.includes(f.properties?.amenity))
+        : FOOD_SQUARES;
+  return [...buildings, ...foods];
+}
 
 /** A building, else a food place, by name (any case). */
 export function findPlace(name: string): Feature<Polygon> | undefined {

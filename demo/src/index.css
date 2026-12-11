@@ -329,8 +329,8 @@ body,
 .maplibregl-canvas:focus-visible {
   outline: none;
 }
-/* two rings, so one keeps 3:1 on any map colour */
-#map[data-keys] .maplibregl-canvas-container:has(> .maplibregl-canvas:focus-visible)::before {
+/* two rings, so one keeps 3:1 on any map colour; shown in embed mode too */
+#map .maplibregl-canvas-container:has(> .maplibregl-canvas:focus-visible)::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -376,7 +376,7 @@ body,
   z-index: 1;
 }
 @media (forced-colors: active) {
-  #map[data-keys] .maplibregl-canvas-container:has(> .maplibregl-canvas:focus-visible)::before,
+  #map .maplibregl-canvas-container:has(> .maplibregl-canvas:focus-visible)::before,
   #map[data-keys] .maplibregl-canvas-container:has(> .maplibregl-canvas:focus-visible)::after {
     border-color: CanvasText;
   }

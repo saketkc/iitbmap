@@ -164,12 +164,15 @@ function openFoodPopup(map: maplibregl.Map, props: FoodProps, at: [number, numbe
   foodPopupOpen?.remove();
   const popup = new MapLibre.Popup({ maxWidth: "240px", focusAfterOpen: false }).setLngLat(at).setDOMContent(foodPopup(props)).addTo(map);
   const el = popup.getElement();
-  let focusInside = false;
-  el.addEventListener("focusin", () => (focusInside = true));
-  el.addEventListener("focusout", (e) => (focusInside = el.contains(e.relatedTarget as Node | null)));
+  // MapLibre detaches the content before firing close (which blurs it first), so check focus before removal
+  const remove = popup.remove.bind(popup);
+  popup.remove = () => {
+    const hadFocus = el.contains(document.activeElement);
+    remove();
+    if (hadFocus && map.getCanvas().isConnected) map.getCanvas().focus();
+    return popup;
+  };
   el.addEventListener("keydown", (e) => e.key === "Escape" && popup.remove());
-  // closing removes the focused button; focus would fall to the page
-  popup.on("close", () => focusInside && map.getCanvas().focus());
   foodPopupOpen = popup;
 }
 
@@ -669,13 +672,13 @@ export default function App() {
       for (const id of [FOOD_DOT_LAYER_ID, FOOD_LABEL_LAYER_ID]) {
         map.on("click", id, (e) => {
           const f = e.features?.[0];
-          if (!f || f.geometry.type !== "Point" || latestRef.current.editing || REVIEW_ENABLED) return; // edit mode drags it; review mode opens its form
+          if (!f || f.geometry.type !== "Point" || latestRef.current.editing || REVIEW_ENABLED || EMBED) return; // edit mode drags it; review mode opens its form
           const props = f.properties as FoodProps;
           // a shown route keeps its destination, as with buildings; the tap may be for a route line under the dot
           if (!latestRef.current.routeState.routes.length) setToValue(props.name); // the Share button then copies its link
           openFoodPopup(map, props, f.geometry.coordinates as [number, number]);
         });
-        map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
+        map.on("mouseenter", id, () => !EMBED && (map.getCanvas().style.cursor = "pointer"));
         map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
       }
       map.on("click", ROUTE_HIT_LAYER_ID, (e) => {
@@ -738,7 +741,7 @@ export default function App() {
       // right-click, or a long press: iOS Safari fires no contextmenu
       const dropPin = (at: maplibregl.LngLat) => {
         // a shown route keeps its destination, as a tap does
-        if (latestRef.current.editing || latestRef.current.routeState.routes.length || !inCampusBbox(at.lat, at.lng)) return;
+        if (EMBED || latestRef.current.editing || latestRef.current.routeState.routes.length || !inCampusBbox(at.lat, at.lng)) return;
         navigator.vibrate?.(10);
         setToValue(encodeDigipin([at.lng, at.lat]));
       };
@@ -746,14 +749,12 @@ export default function App() {
         // an embed picks nothing, so it only announces zooms
         const canvas = map.getCanvas();
         const container = map.getContainer();
-        if (!EMBED) {
-          container.setAttribute("data-keys", "");
-          // a region keeps NVDA and JAWS in browse mode, which eats the arrows
-          canvas.setAttribute("role", "application");
-          canvas.setAttribute("aria-roledescription", "map");
-          canvas.setAttribute("aria-label", "Campus map");
-          canvas.setAttribute("aria-describedby", "mapKeys");
-        }
+        // a region keeps NVDA and JAWS in browse mode, which eats the arrows
+        canvas.setAttribute("role", "application");
+        canvas.setAttribute("aria-roledescription", "map");
+        canvas.setAttribute("aria-label", "Campus map");
+        canvas.setAttribute("aria-describedby", "mapKeys");
+        if (!EMBED) container.setAttribute("data-keys", "");
         // no compass to undo Shift+arrow rotation
         map.keyboard.disableRotation();
         const keysOff = new AbortController();
@@ -788,11 +789,14 @@ export default function App() {
         if (panelRef.current) sizeWatch.observe(panelRef.current);
         let noteN = 0;
         let noteTimer: ReturnType<typeof setTimeout> | undefined;
+        let clearTimer: ReturnType<typeof setTimeout> | undefined;
         let askTimer: ReturnType<typeof setTimeout> | undefined;
+        let activeNote: { text: string; over: string } | null = null;
         removeMap = () => {
           keysOff.abort();
           sizeWatch.disconnect();
           clearTimeout(noteTimer);
+          clearTimeout(clearTimer);
           clearTimeout(askTimer);
           map.remove();
         };
@@ -814,9 +818,27 @@ export default function App() {
             pendingZoom = pendingRest = null;
             if (!text) return;
             const n = ++noteN;
+            const over = announcementKeyRef.current;
             setMapHint(text.replace(/ Press Enter.*$/, ""));
-            setMapNote({ text, n, over: announcementKeyRef.current });
-            setTimeout(() => setMapNote((m) => (m?.n === n ? null : m)), 5000);
+            const show = () => {
+              if (over !== announcementKeyRef.current) return;
+              activeNote = { text, over };
+              setMapNote({ text, n, over });
+              clearTimeout(clearTimer);
+              clearTimer = setTimeout(() => {
+                if (noteN !== n) return;
+                activeNote = null;
+                setMapNote((m) => (m?.n === n ? null : m));
+              }, 5000);
+            };
+            // screen readers like VoiceOver skip a synchronous swap to identical text; clear first so it reads again
+            if (activeNote && activeNote.text === text && activeNote.over === over) {
+              activeNote = null;
+              setMapNote(null);
+              noteTimer = setTimeout(show, 50);
+            } else {
+              show();
+            }
           };
           noteTimer = setTimeout(fire, 300);
         };
@@ -840,9 +862,11 @@ export default function App() {
           const dot = rendered(at, FOOD_DOT_LAYER_ID)[0];
           const solid = map.queryRenderedFeatures([at.x, at.y]).find((f) => f.layer.type === "fill-extrusion" && findPlace(f.properties?.name ?? ""));
           const { lng, lat } = map.unproject([at.x, at.y]);
-          const groups = shownGroupsOf(latestRef.current.shown);
+          const currentShown = latestRef.current.shown;
+          const groups = shownGroupsOf(currentShown);
           const only = groups.length === BUILDING_GROUPS.length ? null : new Set(groups.flatMap((g) => g.names));
-          const shapes = only ? placeShapes().filter((f) => only.has(f.properties?.name) || FOOD_PLACE_NAMES.has(f.properties?.name)) : placeShapes();
+          const foodMode = !currentShown.includes("food") ? "none" : isFoodOnly(currentShown) ? "foodOnly" : "all";
+          const shapes = placeShapes(only, foodMode);
           return ((dot ?? solid)?.properties?.name as string | undefined) ?? placeAt([lng, lat], shapes);
         };
         const say = () => centreText(nameAtCrosshair(), routeAtCrosshair(), !!latestRef.current.routeState.routes.length);
@@ -1353,7 +1377,11 @@ export default function App() {
   const mapEl = (
     <>
       <section id="map" ref={mapContainerRef} />
-      {!EMBED && (
+      {EMBED ? (
+        <span id="mapKeys" className="sr-only">
+          Arrows move the map, plus and minus zoom.
+        </span>
+      ) : (
         <div id="mapHint" aria-hidden="true">
           {mapHint && <span className="block font-medium">{mapHint}</span>}
           <span id="mapKeys">Arrows move the map, plus and minus zoom. Enter picks the place under the crosshair, drops a pin there, or chooses the route line under it.</span>

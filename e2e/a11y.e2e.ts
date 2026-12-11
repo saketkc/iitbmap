@@ -462,14 +462,62 @@ test("the map works from the keyboard: Enter picks the place under the crosshair
   expect(await nextSaid(page, () => page.keyboard.press("Enter"))).toMatch(/^Zoomed in\. The map shows about [\d.]+ k?m across\.$/);
 });
 
-test("an embedded map says its zooms too (WCAG 4.1.3)", async ({ page }) => {
+test("an embedded map has a visible focus ring, application role, and says its zooms (WCAG 2.4.7, 4.1.3)", async ({ page }) => {
   await page.goto("/?embed");
   await page.getByRole("button", { name: "Zoom in" }).waitFor();
+  const canvas = page.getByRole("application", { name: "Campus map" });
+  await expect(canvas).toHaveAttribute("aria-describedby", "mapKeys");
+  await tabTo(page, "Campus map");
+  const rings = await page.evaluate(() => {
+    const cc = document.querySelector(".maplibregl-canvas-container")!;
+    return {
+      before: getComputedStyle(cc, "::before").content,
+      after: getComputedStyle(cc, "::after").content,
+    };
+  });
+  expect(rings.before).not.toBe("none");
+  expect(rings.after).toBe("none");
   await tabTo(page, "Zoom in");
   expect(await nextSaid(page, () => page.keyboard.press("Enter"))).toMatch(/^Zoomed in\. The map shows about [\d.]+ k?m across\.$/);
 });
 
-test("zooming says when it can go no further, and keeps focus when Zoom in switches off (WCAG 4.1.3, 2.4.3)", async ({ page }) => {
+test("closing a food popup by keyboard returns focus to the map canvas (WCAG 2.4.3)", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Zoom in" }).waitFor();
+  const canvas = page.getByRole("application", { name: "Campus map" });
+  await page.getByRole("button", { name: "Food", exact: true }).click();
+  await page.locator("#building-list ul button").first().click();
+  const close = page.locator(".maplibregl-popup-close-button");
+  await expect(close).toBeVisible();
+  await close.focus();
+  await page.keyboard.press("Enter");
+  await expect(close).toHaveCount(0);
+  await expect(canvas).toBeFocused();
+
+  // Escape from inside the popup returns focus to the map too
+  if (!(await page.locator("#building-list").isVisible())) await page.getByRole("button", { name: "Food", exact: true }).last().click();
+  await page.locator("#building-list ul button").first().click();
+  await expect(close).toBeVisible();
+  await close.focus();
+  await page.keyboard.press("Escape");
+  await expect(close).toHaveCount(0);
+  await expect(canvas).toBeFocused();
+});
+
+test("hiding Food in Settings keeps hidden food places off the keyboard crosshair", async ({ page }) => {
+  await page.goto("/b/amul-parlour/");
+  await expect(panel(page)).toHaveAttribute("data-mode", /^place/);
+  await page.getByRole("button", { name: "Zoom in" }).waitFor();
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 1500)));
+  if ((await panel(page).getAttribute("data-mode")) === "place-folded") await page.locator("#foldedLine").click();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.locator('[aria-labelledby="show-label"] button', { hasText: "Food" }).click();
+  await page.getByRole("button", { name: "Close settings" }).click();
+  const said = await nextSaid(page, () => tabTo(page, "Campus map"));
+  expect(said).toBe("Crosshair on no named place. Press Enter to drop a pin here.");
+});
+
+test("zooming says when it can go no further, clears before repeating, and keeps focus when Zoom in switches off (WCAG 4.1.3, 2.4.3)", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Zoom out" }).waitFor();
   await tabTo(page, "Zoom out");
@@ -477,6 +525,16 @@ test("zooming says when it can go no further, and keeps focus when Zoom in switc
   for (let i = 0; i < 8 && !said.startsWith("Can't zoom out"); i++) said = await nextSaid(page, () => page.keyboard.press("Enter"));
   // maxBounds stops zoom-out before minZoom, so MapLibre leaves the button on
   expect(said).toMatch(/^Can't zoom out any further\. The map shows about [\d.]+ k?m across\.$/);
+  // pressing Zoom out again clears #announcer first so VoiceOver doesn't deduplicate identical text
+  await page.evaluate(() => {
+    const el = document.querySelector("#announcer")!;
+    (window as unknown as { __seenEmpty: boolean }).__seenEmpty = false;
+    new MutationObserver(() => {
+      if (!el.textContent) (window as unknown as { __seenEmpty: boolean }).__seenEmpty = true;
+    }).observe(el, { childList: true, subtree: true, characterData: true });
+  });
+  expect(await nextSaid(page, () => page.keyboard.press("Enter"))).toBe(said);
+  expect(await page.evaluate(() => (window as unknown as { __seenEmpty: boolean }).__seenEmpty)).toBe(true);
   await page.keyboard.press("Shift+Tab");
   await expect(page.getByRole("button", { name: "Zoom in" })).toBeFocused();
   for (let i = 0; i < 12 && !/as close as it goes/.test(said); i++) said = await nextSaid(page, () => page.keyboard.press("Enter"));

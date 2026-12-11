@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findPlaceCentroid, formatRouteInfo, isMyLocation, PLACE_NAMES, unresolvedMessage } from "../demo/src/lib/places";
+import { findPlaceCentroid, formatRouteInfo, isMyLocation, PLACE_NAMES, placeShapes, unresolvedMessage } from "../demo/src/lib/places";
 import { IITB_FOOD } from "../src/food";
 import type { Route } from "../src/index";
 
@@ -39,5 +39,20 @@ describe("isMyLocation", () => {
   it("takes the short ways of typing it, and nothing else", () => {
     for (const v of ["My current location", "my location", " Current location ", "location"]) expect(isMyLocation(v)).toBe(true);
     for (const v of ["", "my", "Hostel 1", "my locations"]) expect(isMyLocation(v)).toBe(false);
+  });
+});
+
+describe("placeShapes", () => {
+  const names = (features: ReturnType<typeof placeShapes>) => new Set(features.map((f) => f.properties?.name));
+  it("excludes hidden food places and non-food banks in food-only mode", () => {
+    expect(names(placeShapes())).toContain("Amul parlour");
+    expect(names(placeShapes())).toContain("State Bank of India");
+    expect(names(placeShapes(null, "none"))).not.toContain("Amul parlour");
+    expect(names(placeShapes(null, "none"))).toContain("Gymkhana");
+    expect(names(placeShapes(new Set(["Gymkhana"]), "none"))).toEqual(new Set(["Gymkhana"]));
+    const foodOnly = names(placeShapes(new Set(), "foodOnly"));
+    expect(foodOnly).toContain("Amul parlour");
+    expect(foodOnly).not.toContain("State Bank of India");
+    expect(foodOnly).not.toContain("Gymkhana");
   });
 });
